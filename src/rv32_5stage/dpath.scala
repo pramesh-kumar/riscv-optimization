@@ -101,7 +101,29 @@ class DatPath(implicit val conf: SodorConfiguration) extends Module
    val wb_reg_ctrl_rf_wen    = RegInit(false.B)
 
 
-   //**********************************
+    //**********************************
+    // Performance Counters (non-intrusive)
+    val perf_cycle_count = RegInit(0.U(32.W))
+    val perf_inst_count  = RegInit(0.U(32.W))
+    val perf_stall_count = RegInit(0.U(32.W))
+
+    perf_cycle_count := perf_cycle_count + 1.U
+
+    when (wb_reg_valid) {
+       perf_inst_count := perf_inst_count + 1.U
+    }
+
+    when (io.ctl.dec_stall || io.ctl.full_stall) {
+       perf_stall_count := perf_stall_count + 1.U
+    }
+
+    when (perf_cycle_count % 1000.U === 999.U) {
+       printf("PERFORMANCE: Cycles=%d Instructions=%d Stalls=%d\n",
+          perf_cycle_count + 1.U, perf_inst_count, perf_stall_count + 1.U)
+    }
+
+
+    //**********************************
    // Instruction Fetch Stage
    val if_pc_next          = Wire(UInt(32.W))
    val exe_brjmp_target    = Wire(UInt(32.W))
