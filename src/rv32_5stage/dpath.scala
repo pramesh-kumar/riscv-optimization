@@ -101,52 +101,51 @@ class DatPath(implicit val conf: SodorConfiguration) extends Module
    val wb_reg_ctrl_rf_wen    = RegInit(false.B)
 
 
-    //**********************************
-    // Performance Counters (non-intrusive)
-    val perf_cycle_count = RegInit(0.U(32.W))
-    val perf_inst_count  = RegInit(0.U(32.W))
-    val perf_stall_count = RegInit(0.U(32.W))
+   //**********************************
+   // Performance Counters (non-intrusive)
+   val perf_cycle_count = RegInit(0.U(32.W))
+   val perf_inst_count  = RegInit(0.U(32.W))
+   val perf_stall_count = RegInit(0.U(32.W))
 
-    perf_cycle_count := perf_cycle_count + 1.U
+   perf_cycle_count := perf_cycle_count + 1.U
 
-    when (wb_reg_valid) {
-       perf_inst_count := perf_inst_count + 1.U
-    }
+   when (wb_reg_valid) {
+      perf_inst_count := perf_inst_count + 1.U
+   }
 
-    when (io.ctl.dec_stall || io.ctl.full_stall) {
-       perf_stall_count := perf_stall_count + 1.U
-    }
+   when (io.ctl.dec_stall || io.ctl.full_stall) {
+      perf_stall_count := perf_stall_count + 1.U
+   }
 
-    when (perf_cycle_count % 1000.U === 999.U) {
-       printf("PERFORMANCE: Cycles=%d Instructions=%d Stalls=%d\n",
-          perf_cycle_count + 1.U, perf_inst_count, perf_stall_count + 1.U)
-    }
+   when (perf_cycle_count % 1000.U === 999.U) {
+      printf("PERFORMANCE: Cycles=%d Instructions=%d Stalls=%d\n",
+         perf_cycle_count + 1.U, perf_inst_count, perf_stall_count + 1.U)
+   }
 
 
-    //**********************************
+   //**********************************
    // Instruction Fetch Stage
-   val if_pc_next          = Wire(UInt(32.W))
    val exe_brjmp_target    = Wire(UInt(32.W))
    val exe_jump_reg_target = Wire(UInt(32.W))
    val exception_target    = Wire(UInt(32.W))
 
+   val if_stage = Module(new IFStage())
+   if_stage.io.in.pc := if_reg_pc
+   if_stage.io.in.pc_sel := io.ctl.exe_pc_sel
+   if_stage.io.in.brjmp_target := exe_brjmp_target
+   if_stage.io.in.jump_reg_target := exe_jump_reg_target
+   if_stage.io.in.exception_target := exception_target
+   if_stage.io.in.fencei := io.ctl.fencei
+   if_stage.io.in.dec_stall := io.ctl.dec_stall
+   if_stage.io.in.full_stall := io.ctl.full_stall
+   if_stage.io.in.pipeline_kill := io.ctl.pipeline_kill
+
+   val if_pc_next = if_stage.io.out.pc_next
+   val if_pc_plus4 = if_stage.io.out.pc_plus4
+
    when ((!io.ctl.dec_stall && !io.ctl.full_stall) || io.ctl.pipeline_kill)
    {
       if_reg_pc := if_pc_next
-   }
-
-   val if_pc_plus4 = (if_reg_pc + 4.asUInt(conf.xprlen.W))
-
-   if_pc_next := Mux(io.ctl.exe_pc_sel === PC_4,      if_pc_plus4,
-                 Mux(io.ctl.exe_pc_sel === PC_BRJMP,  exe_brjmp_target,
-                 Mux(io.ctl.exe_pc_sel === PC_JALR,   exe_jump_reg_target,
-                 /*Mux(io.ctl.exe_pc_sel === PC_EXC*/ exception_target)))
-
-   // for a fencei, refetch the if_pc (assuming no stall, no branch, and no exception)
-   when (io.ctl.fencei && io.ctl.exe_pc_sel === PC_4 &&
-         !io.ctl.dec_stall && !io.ctl.full_stall && !io.ctl.pipeline_kill)
-   {
-      if_pc_next := if_reg_pc
    }
 
    // Instruction Memory
@@ -177,15 +176,7 @@ class DatPath(implicit val conf: SodorConfiguration) extends Module
 
    //**********************************
    // Decode Stage
-   val dec_rs1_addr = dec_reg_inst(19, 15)
-   val dec_rs2_addr = dec_reg_inst(24, 20)
-   val dec_wbaddr   = dec_reg_inst(11, 7)
-
-
-   // Register File
    val regfile = Module(new RegisterFile())
-   regfile.io.rs1_addr := dec_rs1_addr
-   regfile.io.rs2_addr := dec_rs2_addr
    val rf_rs1_data = regfile.io.rs1_data
    val rf_rs2_data = regfile.io.rs2_data
    regfile.io.waddr := wb_reg_wbaddr
@@ -199,76 +190,35 @@ class DatPath(implicit val conf: SodorConfiguration) extends Module
    regfile.io.dm_wdata := io.ddpath.wdata
    ///
 
-   // immediates
-   val imm_itype  = dec_reg_inst(31,20)
-   val imm_stype  = Cat(dec_reg_inst(31,25), dec_reg_inst(11,7))
-   val imm_sbtype = Cat(dec_reg_inst(31), dec_reg_inst(7), dec_reg_inst(30, 25), dec_reg_inst(11,8))
-   val imm_utype  = dec_reg_inst(31, 12)
-   val imm_ujtype = Cat(dec_reg_inst(31), dec_reg_inst(19,12), dec_reg_inst(20), dec_reg_inst(30,21))
-
-   val imm_z = Cat(Fill(27,0.U), dec_reg_inst(19,15))
-
-   // sign-extend immediates
-   val imm_itype_sext  = Cat(Fill(20,imm_itype(11)), imm_itype)
-   val imm_stype_sext  = Cat(Fill(20,imm_stype(11)), imm_stype)
-   val imm_sbtype_sext = Cat(Fill(19,imm_sbtype(11)), imm_sbtype, 0.U)
-   val imm_utype_sext  = Cat(imm_utype, Fill(12,0.U))
-   val imm_ujtype_sext = Cat(Fill(11,imm_ujtype(19)), imm_ujtype, 0.U)
-
-   // Operand 2 Mux
-   val dec_alu_op2 = MuxCase(0.U, Array(
-               (io.ctl.op2_sel === OP2_RS2)    -> rf_rs2_data,
-               (io.ctl.op2_sel === OP2_ITYPE)  -> imm_itype_sext,
-               (io.ctl.op2_sel === OP2_STYPE)  -> imm_stype_sext,
-               (io.ctl.op2_sel === OP2_SBTYPE) -> imm_sbtype_sext,
-               (io.ctl.op2_sel === OP2_UTYPE)  -> imm_utype_sext,
-               (io.ctl.op2_sel === OP2_UJTYPE) -> imm_ujtype_sext
-               )).asUInt()
-
-
-
-   // Bypass Muxes
    val exe_alu_out  = Wire(UInt(conf.xprlen.W))
    val mem_wbdata   = Wire(UInt(conf.xprlen.W))
 
-   val dec_op1_data = Wire(UInt(conf.xprlen.W))
-   val dec_op2_data = Wire(UInt(conf.xprlen.W))
-   val dec_rs2_data = Wire(UInt(conf.xprlen.W))
+   val id_stage = Module(new IDStage())
+   id_stage.io.in.inst := dec_reg_inst
+   id_stage.io.in.pc := dec_reg_pc
+   id_stage.io.in.op1_sel := io.ctl.op1_sel
+   id_stage.io.in.op2_sel := io.ctl.op2_sel
+   id_stage.io.in.exe_wbaddr := exe_reg_wbaddr
+   id_stage.io.in.exe_rf_wen := exe_reg_ctrl_rf_wen
+   id_stage.io.in.exe_alu_out := exe_alu_out
+   id_stage.io.in.mem_wbaddr := mem_reg_wbaddr
+   id_stage.io.in.mem_rf_wen := mem_reg_ctrl_rf_wen
+   id_stage.io.in.mem_wbdata := mem_wbdata
+   id_stage.io.in.wb_wbaddr := wb_reg_wbaddr
+   id_stage.io.in.wb_rf_wen := wb_reg_ctrl_rf_wen
+   id_stage.io.in.wb_wbdata := wb_reg_wbdata
+   id_stage.io.in.rf_rs1_data := rf_rs1_data
+   id_stage.io.in.rf_rs2_data := rf_rs2_data
 
-   if (USE_FULL_BYPASSING)
-   {
-      // roll the OP1 mux into the bypass mux logic
-      dec_op1_data := MuxCase(rf_rs1_data, Array(
-                           ((io.ctl.op1_sel === OP1_IMZ)) -> imm_z,
-                           ((io.ctl.op1_sel === OP1_PC)) -> dec_reg_pc,
-                           ((exe_reg_wbaddr === dec_rs1_addr) && (dec_rs1_addr =/= 0.U) && exe_reg_ctrl_rf_wen) -> exe_alu_out,
-                           ((mem_reg_wbaddr === dec_rs1_addr) && (dec_rs1_addr =/= 0.U) && mem_reg_ctrl_rf_wen) -> mem_wbdata,
-                           ((wb_reg_wbaddr  === dec_rs1_addr) && (dec_rs1_addr =/= 0.U) &&  wb_reg_ctrl_rf_wen) -> wb_reg_wbdata
-                           ))
+   val dec_rs1_addr = id_stage.io.out.rs1_addr
+   val dec_rs2_addr = id_stage.io.out.rs2_addr
+   val dec_wbaddr   = id_stage.io.out.wbaddr
+   val dec_op1_data = id_stage.io.out.op1_data
+   val dec_op2_data = id_stage.io.out.op2_data
+   val dec_rs2_data = id_stage.io.out.rs2_data
 
-      dec_op2_data := MuxCase(dec_alu_op2, Array(
-                           ((exe_reg_wbaddr === dec_rs2_addr) && (dec_rs2_addr =/= 0.U) && exe_reg_ctrl_rf_wen && (io.ctl.op2_sel === OP2_RS2)) -> exe_alu_out,
-                           ((mem_reg_wbaddr === dec_rs2_addr) && (dec_rs2_addr =/= 0.U) && mem_reg_ctrl_rf_wen && (io.ctl.op2_sel === OP2_RS2)) -> mem_wbdata,
-                           ((wb_reg_wbaddr  === dec_rs2_addr) && (dec_rs2_addr =/= 0.U) &&  wb_reg_ctrl_rf_wen && (io.ctl.op2_sel === OP2_RS2)) -> wb_reg_wbdata
-                           ))
-
-      dec_rs2_data := MuxCase(rf_rs2_data, Array(
-                           ((exe_reg_wbaddr === dec_rs2_addr) && (dec_rs2_addr =/= 0.U) && exe_reg_ctrl_rf_wen) -> exe_alu_out,
-                           ((mem_reg_wbaddr === dec_rs2_addr) && (dec_rs2_addr =/= 0.U) && mem_reg_ctrl_rf_wen) -> mem_wbdata,
-                           ((wb_reg_wbaddr  === dec_rs2_addr) && (dec_rs2_addr =/= 0.U) &&  wb_reg_ctrl_rf_wen) -> wb_reg_wbdata
-                           ))
-   }
-   else
-   {
-      // Rely only on control interlocking to resolve hazards
-      dec_op1_data := MuxCase(rf_rs1_data, Array(
-                          ((io.ctl.op1_sel === OP1_IMZ)) -> imm_z,
-                          ((io.ctl.op1_sel === OP1_PC))  -> dec_reg_pc
-                          ))
-      dec_rs2_data := rf_rs2_data
-      dec_op2_data := dec_alu_op2
-   }
-
+   regfile.io.rs1_addr := dec_rs1_addr
+   regfile.io.rs2_addr := dec_rs2_addr
 
    when ((io.ctl.dec_stall && !io.ctl.full_stall) || io.ctl.pipeline_kill)
    {
@@ -324,35 +274,19 @@ class DatPath(implicit val conf: SodorConfiguration) extends Module
    //**********************************
    // Execute Stage
 
-   val exe_alu_op1 = exe_reg_op1_data.asUInt()
-   val exe_alu_op2 = exe_reg_op2_data.asUInt()
+   val ex_stage = Module(new EXStage())
+   ex_stage.io.in.pc := exe_reg_pc
+   ex_stage.io.in.inst := exe_reg_inst
+   ex_stage.io.in.op1_data := exe_reg_op1_data
+   ex_stage.io.in.op2_data := exe_reg_op2_data
+   ex_stage.io.in.alu_fun := exe_reg_ctrl_alu_fun
+   ex_stage.io.in.wb_sel := exe_reg_ctrl_wb_sel
 
-   // ALU
-   val alu_shamt     = exe_alu_op2(4,0).asUInt()
-   val exe_adder_out = (exe_alu_op1 + exe_alu_op2)(conf.xprlen-1,0)
-
-   //only for debug purposes right now until debug() works
-   exe_alu_out := MuxCase(exe_reg_inst.asUInt(), Array(
-                  (exe_reg_ctrl_alu_fun === ALU_ADD)  -> exe_adder_out,
-                  (exe_reg_ctrl_alu_fun === ALU_SUB)  -> (exe_alu_op1 - exe_alu_op2).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_AND)  -> (exe_alu_op1 & exe_alu_op2).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_OR)   -> (exe_alu_op1 | exe_alu_op2).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_XOR)  -> (exe_alu_op1 ^ exe_alu_op2).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_SLT)  -> (exe_alu_op1.asSInt() < exe_alu_op2.asSInt()).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_SLTU) -> (exe_alu_op1 < exe_alu_op2).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_SLL)  -> ((exe_alu_op1 << alu_shamt)(conf.xprlen-1, 0)).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_SRA)  -> (exe_alu_op1.asSInt() >> alu_shamt).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_SRL)  -> (exe_alu_op1 >> alu_shamt).asUInt(),
-                  (exe_reg_ctrl_alu_fun === ALU_COPY_1)-> exe_alu_op1,
-                  (exe_reg_ctrl_alu_fun === ALU_COPY_2)-> exe_alu_op2
-                  ))
-
-   // Branch/Jump Target Calculation
-   val brjmp_offset    = exe_reg_op2_data
-   exe_brjmp_target    := exe_reg_pc + brjmp_offset
-   exe_jump_reg_target := exe_adder_out
-
-   val exe_pc_plus4    = (exe_reg_pc + 4.U)(conf.xprlen-1,0)
+   exe_alu_out := ex_stage.io.out.alu_out
+   val exe_adder_out = ex_stage.io.out.adder_out
+   exe_brjmp_target := ex_stage.io.out.brjmp_target
+   exe_jump_reg_target := ex_stage.io.out.jump_reg_target
+   val exe_pc_plus4 = ex_stage.io.out.pc_plus4
 
    when (io.ctl.pipeline_kill)
    {
@@ -404,32 +338,48 @@ class DatPath(implicit val conf: SodorConfiguration) extends Module
    // Add your own uarch counters here!
    csr.io.counters.foreach(_.inc := false.B)
 
+   val mem_stage = Module(new MEMStage())
+   mem_stage.io.in.pc := mem_reg_pc
+   mem_stage.io.in.inst := mem_reg_inst
+   mem_stage.io.in.alu_out := mem_reg_alu_out
+   mem_stage.io.in.rs2_data := mem_reg_rs2_data
+   mem_stage.io.in.wbaddr := mem_reg_wbaddr
+   mem_stage.io.in.rs1_addr := mem_reg_rs1_addr
+   mem_stage.io.in.rs2_addr := mem_reg_rs2_addr
+   mem_stage.io.in.op1_data := mem_reg_op1_data
+   mem_stage.io.in.op2_data := mem_reg_op2_data
+   mem_stage.io.in.ctrl_rf_wen := mem_reg_ctrl_rf_wen
+   mem_stage.io.in.ctrl_mem_val := mem_reg_ctrl_mem_val
+   mem_stage.io.in.ctrl_mem_fcn := mem_reg_ctrl_mem_fcn
+   mem_stage.io.in.ctrl_mem_typ := mem_reg_ctrl_mem_typ
+   mem_stage.io.in.ctrl_wb_sel := mem_reg_ctrl_wb_sel
+   mem_stage.io.in.ctrl_csr_cmd := mem_reg_ctrl_csr_cmd
+   mem_stage.io.in.dmem_rdata := io.dmem.resp.bits.data
+   mem_stage.io.in.csr_rdata := csr.io.rw.rdata
 
-   // WB Mux
-   mem_wbdata := MuxCase(mem_reg_alu_out, Array(
-                  (mem_reg_ctrl_wb_sel === WB_ALU) -> mem_reg_alu_out,
-                  (mem_reg_ctrl_wb_sel === WB_PC4) -> mem_reg_alu_out,
-                  (mem_reg_ctrl_wb_sel === WB_MEM) -> io.dmem.resp.bits.data,
-                  (mem_reg_ctrl_wb_sel === WB_CSR) -> csr.io.rw.rdata
-                  ))
+   mem_wbdata := mem_stage.io.out.wbdata
 
 
    //**********************************
    // Writeback Stage
 
+   val wb_stage = Module(new WBStage())
+   wb_stage.io.in.wbaddr := mem_reg_wbaddr
+   wb_stage.io.in.wbdata := mem_wbdata
+   wb_stage.io.in.rf_wen := Mux(io.ctl.mem_exception, false.B, mem_reg_ctrl_rf_wen)
+
    when (!io.ctl.full_stall)
    {
       wb_reg_valid         := mem_reg_valid && !io.ctl.mem_exception
-      wb_reg_wbaddr        := mem_reg_wbaddr
-      wb_reg_wbdata        := mem_wbdata
-      wb_reg_ctrl_rf_wen   := Mux(io.ctl.mem_exception, false.B, mem_reg_ctrl_rf_wen)
+      wb_reg_wbaddr        := wb_stage.io.out.wbaddr
+      wb_reg_wbdata        := wb_stage.io.out.wbdata
+      wb_reg_ctrl_rf_wen   := wb_stage.io.out.rf_wen
    }
    .otherwise
    {
       wb_reg_valid         := false.B
       wb_reg_ctrl_rf_wen   := false.B
    }
-
 
 
    //**********************************

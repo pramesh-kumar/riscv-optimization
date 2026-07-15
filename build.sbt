@@ -68,6 +68,7 @@ lazy val rv32_3stage = (project in file("src/rv32_3stage")).
 lazy val rv32_5stage = (project in file("src/rv32_5stage")).
   settings(commonSettings: _*).
   settings(chipSettings: _*).
+  settings(unmanagedSourceDirectories in Compile += baseDirectory.value / "dpath").
   dependsOn(common)
 
 

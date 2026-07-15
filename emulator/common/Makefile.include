@@ -120,7 +120,7 @@ VERILATOR_VLIBS := \
 
 emulator: $(VERILATOR_SRCS) $(VERILATOR_VLIBS) $(libfesvr)
 	$(VERILATOR) $(VERILATOR_FLAGS) -o $(generated_dir)/$@ $(VERILATOR_SRCS)
-	$(MAKE) -C $(generated_dir)/obj_dir -f VTop.mk
+	$(MAKE) -C $(generated_dir)/obj_dir -f VTop.mk CURDIR=$(generated_dir)/obj_dir
  
 # $(TRACER).o: $(TRACERPATH)/$(TRACER).h $(TRACERPATH)/$(TRACER).cpp generated-src/Top.h
 # 	$(CXX) -c $(CXXFLAGS) $(TRACERPATH)/$(TRACER).cpp -I$(common) -I./generated-src -o $(TRACER).o
@@ -136,7 +136,7 @@ emulator: $(VERILATOR_SRCS) $(VERILATOR_VLIBS) $(libfesvr)
 
 emulator-debug: $(VERILATOR_SRCS) $(VERILATOR_VLIBS) $(libfesvr)
 	$(VERILATOR) $(VERILATOR_FLAGS) --trace -o $(generated_dir)/$@ $(VERILATOR_SRCS)
-	$(MAKE) -C $(generated_dir)/obj_dir -f VTop.mk
+	$(MAKE) -C $(generated_dir)/obj_dir -f VTop.mk CURDIR=$(generated_dir)/obj_dir
  
 .PHONY: emulator emulator-debug
 
