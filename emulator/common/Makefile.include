@@ -55,7 +55,7 @@ TRACER?=tracer
 BP?=bp
 BPPATH?=$(common)
 
-CXXFLAGS += -O1 -std=c++11 -g
+CXXFLAGS += -O1 -std=c++17 -g
 CXXFLAGS += -I$(srcDir)/emulator/common -I$(srcDir)/riscv-isa-sim
 
 CXXSRCS := SimDTM
@@ -84,7 +84,7 @@ libfesvr := $(libfesvr_dir)/libfesvr.a
 
 $(libfesvr_dir)/Makefile: $(srcDir)/riscv-isa-sim/configure
 	mkdir -p $(libfesvr_dir)
-	cd $(libfesvr_dir) && $< --enable-sodor
+	cd $(libfesvr_dir) && "$(abspath $<)" --enable-sodor
 
 .PHONY: fesvr
 fesvr: $(libfesvr_dir)/Makefile
@@ -97,6 +97,8 @@ $(libfesvr): fesvr
 VERILATOR := verilator --cc --exe 
 VERILATOR_FLAGS := \
 	--top-module Top \
+	--no-timing \
+	-Wno-STMTDLY \
 	+define+PRINTF_COND=1 \
 	--assert \
 	--output-split 20000 \
